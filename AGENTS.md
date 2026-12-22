@@ -24,7 +24,7 @@ introduce English names into existing modules.
 graph LR
   Y[catalog/*.yaml] --> C[core/catalog.py]
   C --> R[ingest/run.py]
-  R -->|kaynak_tipi| A[57 ingest modülü / 66 kaynak tipi]
+  R -->|kaynak_tipi| A[ingest adaptörleri]
   A --> D[data/kategori/seri.csv]
   D --> DL[core/data.py]
   C --> P[core/page.py]
@@ -62,31 +62,19 @@ computation; rendering lives in `core/page.py`). Keep that separation.
 | Path | Purpose |
 |---|---|
 | `core/` | App layer: catalog, data I/O, stats, charts, theme, components, page, takvim, ozet, favori, rapor |
-| `ingest/` | `run.py` orchestrator + 57 adapter modülü (66 `kaynak_tipi` değerini karşılar) |
-| `catalog/` | `series.yaml` (4.226 seri), `categories.yaml` (51 kategori / 6 grup), `hisseler.yaml` (8 hisse) |
-| `data/<kategori>/<seri>.csv` | committed CSV artifact (~43 MB), one per series |
-| `tests/` | 87 flat pytest files (1.627 test), no `conftest.py`, no fixture data files |
+| `ingest/` | `run.py` orchestrator + one adapter module per source; `http.py` and `ir_sunum.py` are shared helpers |
+| `catalog/` | `series.yaml`, `categories.yaml`, `hisseler.yaml` |
+| `data/<kategori>/<seri>.csv` | committed CSV artifact, one per series |
+| `tests/` | flat pytest files, no `conftest.py`, no fixture data files |
 | `docs/superpowers/{specs,plans}/` | Per-phase design specs ve execution planları (Turkish) — **koddan geride kalıyor**, aşağıdaki "Docs Drift" gotchasına bak |
 
-## Project Scale (2026-11-13 itibarıyla)
+## Coverage Measurement
 
-| | |
-| Seri | 4.226 |
-| Kategori | 51 (6 `grup` altında) |
-| Hisse sayfası | 8 (`catalog/hisseler.yaml`) |
-| `kaynak_tipi` değeri | 66 |
-| Test | 1.627 passed + 10 network (deselect) |
-| `core/` + `ingest/` + `app.py` | ~21.600 satır Python |
-
-`marketvisuals.net` referansının **kendi arama indeksi**
-(`assets/search-chart-titles.js`: 118 sayfa, 4.585 başlık) ile başlık bazlı
-eşleştirme yapıldı: seri-benzeri 3.812 kalemin **%92,1'i** karşılanıyor (3.512).
-Kalanın dağılımı ve kapatılan boşluklar için `docs/kapsam-bosluklari.md`
-(yöntem, payda ve kanıt dahil) — orası bu ölçümün tek kaynağıdır.
-
-Ölçümü tekrarlarken: sitede "3.500+ grafik" iddiası **4.584** çıkıyor, ancak
-başlık indeksi tablo sütun başlıkları ve UI metinlerini de içeriyor; 3.812'ye
-düşülüyor. Yüzdeyi "grafik" değil bu kalem üzerinden ver.
+`marketvisuals.net` kapsamı, sitenin **kendi arama indeksiyle**
+(`assets/search-chart-titles.js`) başlık bazlı eşleştirilerek ölçülür. Sonuç,
+yöntem, payda ve kanıt için `docs/kapsam-bosluklari.md` — orası bu ölçümün tek
+kaynağıdır. İndeks tablo sütun başlıklarını ve UI metinlerini de içerdiğinden
+yüzdeyi "grafik" değil, seri-benzeri kalem üzerinden ver.
 
 ## Development Commands
 
@@ -108,9 +96,10 @@ failed because of **our code**, `2` config error (unknown `--only` id, a
 are printed and listed but exit `0` — a red build must mean a code defect. 404
 and 401/402/407 stay red (wrong URL / bad credentials). After
 `ARDISIK_HATA_TAVANI` (5) consecutive failures of one `kaynak_tipi`, the rest of
-that source is skipped for the run. `--freq daily,weekly` restricts a run to
-those frequencies; `python -m ingest.bayat_rapor` prints the stale-series
-report and always exits 0.
+that source is skipped for that round; a second round then retries every series
+that has not succeeded yet, with the failure counters reset.
+`--freq daily,weekly` restricts a run to those frequencies;
+`python -m ingest.bayat_rapor` prints the stale-series report and always exits 0.
 
 Locally the dependencies live in `.venv` (the system `python3` has no PyYAML):
 prefix commands with `.venv/bin/` (`.venv/bin/pytest`, `.venv/bin/python -m
@@ -163,13 +152,13 @@ fields each type requires and `_dogrula` rejects fields owned by another type.
   title: Görünen Ad
   category: <kategori>         # must exist in categories.yaml
   kaynak: { name: TCMB EVDS, url: "https://evds3.tcmb.gov.tr" }
-  kaynak_tipi: evds            # 66 değerden biri; tamamı ingest/run.py'de
+  kaynak_tipi: evds            # geçerli değerlerin tamamı ingest/run.py'de
                               # if/elif zinciriyle eşleşir (KAYNAK_ALANLARI
                               # zorunlu/isteğe bağlı alanları tanımlar)
   unit: "Birim"
   freq: monthly                # daily | weekly | monthly | quarterly | yearly
   evds_code: TP.XXX.YYY
-  evds_frequency: "5"          # "1" günlük | "2" haftalık | "5" aylık
+  evds_frequency: "5"          # "1" günlük | "2" haftalık | "5" aylık | "6" çeyreklik
   monthly_agg: mean            # mean | last | sum
   charts: [seasonality, level]
 ```
@@ -226,8 +215,8 @@ Optional `olcek` scales values (e.g. `0.001` for MWh→GWh).
 
 ## Testing & QA
 
-- **pytest**, plain `assert`, Turkish test names, no `conftest.py`, no
-  `parametrize` (repeated cases are separate functions), `pytest.approx` for
+- **pytest**, plain `assert`, Turkish test names, no `conftest.py`, repeated
+  cases usually as separate functions (`parametrize` is rare), `pytest.approx` for
   floats, `pytest.raises(Type, match="…")` to pin type *and* message.
 - Fakes are hand-rolled per file — local `SahteOturum`/`SahteYanit` HTTP stubs
   plus `monkeypatch.setattr` on adapter functions. No `responses`/`requests_mock`
@@ -243,11 +232,12 @@ testpaths = ["tests"]
 addopts = "-m 'not network'"
 markers = [
     "network: gerçek kaynağa istek atar; kimlik bilgisi ve internet ister",
+]
 ```
 
 - **No coverage config** (`--cov`, `.coveragerc`, `[tool.coverage]` all absent).
-  Don't claim coverage numbers. Suite is currently 1.627 test (87 dosya,
-  ~5 dk); network testleri `-m 'not network'` ile elenir.
+  Don't claim coverage numbers. The suite takes ~5 dk; network testleri
+  `-m 'not network'` ile elenir.
 - Assertions target observable behavior. Plotly internals
   (`fig.data[0].line.color`) are asserted only because they *are* the contract
   of a chart factory.
@@ -317,16 +307,13 @@ markers = [
 - `evds.py`/`yahoo.py` docstrings record reverse-engineered upstream behavior and
   say explicitly not to rediscover it from scratch. Read them before editing.
 - **Docs drift: `docs/superpowers/` kodun gerisinde.** Son plan
-  `2026-09-08-faz3g-tim-ihracat.md`, ama katalog 66 `kaynak_tipi` taşıyor —
-  yani faz 3h+ ve sonrası kod olarak var, spec/plan dosyası yok. Yeni bir
-  kaynak adaptörü eklerken faz etiketi uydurma; dosya yoksa belgelerin
+  `2026-09-08-faz3g-tim-ihracat.md`, ama katalogda ondan sonra eklenmiş birçok
+  `kaynak_tipi` var: faz 3h+ ve sonrası kod olarak var, spec/plan dosyası yok.
+  Yeni bir kaynak adaptörü eklerken faz etiketi uydurma; dosya yoksa belgelerin
   kapsamadığını bil ve kodu doğrulamak için kataloğa/`ingest/run.py`'ye bak.
-- **`README.md` güncel** (2026-10-09 sayılar elle eşitlendi): 4.226 seri /
-  51 kategori / 8 ticker / 57 adaptör, yol haritası "Faz 3 Planlandı"
-  demiyor. Tek eksik: `kaynak_tipi` satırı 8 örnek listeliyor (gerçekte 66
-  değer var) — salt örnek, yanlış değil. Sayılar elle tutuluyor, otomatik
-  değil: katalog büyüdükçe yeniden ölç (`len(series.yaml)`, `ls ingest`). Doğrulama kaynağı yine de kod +
-  `docs/superpowers/specs/`.
+- **Sayılar bu dosyada tutulmuyor, `README.md`'dekiler elle tutuluyor**: katalog
+  ya da adaptörler değişince yeniden ölç (`catalog/*.yaml`, `ingest/run.py`
+  import'ları). Çelişkide koda güven.
 - `docs/superpowers/` convention: `specs/YYYY-MM-DD-faz<N><letter>-<slug>-design.md`
   paired with `plans/YYYY-MM-DD-faz<N><letter>-<slug>.md`. Specs carry
   `Durum: Onaylandı` and back-references; the original Next.js/TS spec
